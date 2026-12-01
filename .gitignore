@@ -1,0 +1,9 @@
+.env
+*.db
+*.db-wal
+*.db-shm
+/hookdepot
+
+# Private working notes: they name other projects and infrastructure.
+/CLAUDE.md
+/docs/0*.md

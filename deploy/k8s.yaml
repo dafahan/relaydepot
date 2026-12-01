@@ -1,0 +1,125 @@
+# Example for k3s with Traefik and cert-manager. Replace the image tag and the host.
+# The secret is created separately:
+#   kubectl -n hookdepot create secret generic hookdepot --from-literal=HOOKDEPOT_KEY="$(hookdepot genkey)"
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hookdepot
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hookdepot-data
+  namespace: hookdepot
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hookdepot
+  namespace: hookdepot
+spec:
+  replicas: 1 # SQLite and the dispatcher support one instance only
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: hookdepot}
+  template:
+    metadata:
+      labels: {app: hookdepot}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: hookdepot
+          image: ghcr.io/dafahan/hookdepot:sha-0000000
+          env:
+            - name: HOOKDEPOT_PUBLIC_URL
+              value: https://hooks.example.com
+            - name: HOOKDEPOT_KEY
+              valueFrom:
+                secretKeyRef: {name: hookdepot, key: HOOKDEPOT_KEY}
+          ports:
+            - {name: public, containerPort: 8080}
+            - {name: api, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /healthz, port: public}
+          livenessProbe:
+            httpGet: {path: /healthz, port: public}
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: hookdepot-data}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hookdepot
+  namespace: hookdepot
+spec:
+  selector: {app: hookdepot}
+  ports:
+    - {name: public, port: 8080, targetPort: public}
+    - {name: api, port: 8081, targetPort: api}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hookdepot
+  namespace: hookdepot
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: hooks.example.com
+      http:
+        paths:
+          - path: /in/ # nothing else is public
+            pathType: Prefix
+            backend:
+              service:
+                name: hookdepot
+                port: {name: public}
+  tls:
+    - hosts: [hooks.example.com]
+      secretName: hookdepot-tls
+---
+# Port 8081 only for namespaces labelled hookdepot-client=true.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hookdepot
+  namespace: hookdepot
+spec:
+  podSelector:
+    matchLabels: {app: hookdepot}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: 8080}]
+    - ports: [{port: 8081}]
+      from:
+        - namespaceSelector:
+            matchLabels: {hookdepot-client: "true"}
