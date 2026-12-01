@@ -14,7 +14,8 @@ Telegram ──> https://hooks.example.com/in/{app} ──> relaydepot ──POS
 - **Retries and replay.** Failed deliveries back off until a deadline. Any finished event can be replayed.
 - **Old commands do not run late.** Each app has a maximum event age, 1 hour by default.
 - **One signature format.** relaydepot checks the sender, then signs each event with HMAC-SHA256.
-- **Outbound proxy.** Apps call a short list of Bot API methods with their own API key.
+- **Sending.** Apps call a short list of Bot API methods with their own API key. Messages can be
+  queued, so they survive a Telegram outage or a restart.
 - **Single binary.** Go and SQLite, no CGO. Secrets are encrypted with AES-GCM.
 
 **Status:** early. Telegram is the only source so far, and no production use yet.

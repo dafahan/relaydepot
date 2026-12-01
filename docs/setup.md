@@ -54,6 +54,8 @@ relaydepot app list                          # apps and event counts
 relaydepot events -status failed             # what went wrong
 relaydepot event evt_...                     # one event; prints the message content
 relaydepot replay evt_...                    # send it again
+relaydepot outbox -status failed            # queued messages that were not sent
+relaydepot resend out_...                   # try one again
 relaydepot app set demo -target URL -max-age 30m
 relaydepot app rotate-key demo
 relaydepot webhook delete demo               # back to getUpdates

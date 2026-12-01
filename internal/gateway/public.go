@@ -77,7 +77,7 @@ var allowed = map[string]bool{
 }
 
 // API is for apps inside the cluster.
-func API(s *store.Store, tg *telegram.Client, log *slog.Logger) http.Handler {
+func API(s *store.Store, tg *telegram.Client, log *slog.Logger, wake func()) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health(s))
 	mux.HandleFunc("POST /v1/telegram/{method}", func(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +110,15 @@ func API(s *store.Store, tg *telegram.Client, log *slog.Logger) http.Handler {
 			http.Error(w, "body must be JSON", http.StatusBadRequest)
 			return
 		}
+		switch r.URL.Query().Get("queue") {
+		case "":
+		case "1":
+			enqueue(w, r, s, log, a.Name, method, body, wake)
+			return
+		default:
+			http.Error(w, "queue must be 1", http.StatusBadRequest)
+			return
+		}
 		status, resp, err := tg.Call(r.Context(), a.BotToken, method, body)
 		if err != nil {
 			log.Warn("telegram call", "app", a.Name, "method", method, "err", err)
@@ -121,4 +130,28 @@ func API(s *store.Store, tg *telegram.Client, log *slog.Logger) http.Handler {
 		w.Write(resp)
 	})
 	return mux
+}
+
+// enqueue answers 202 once the message is on disk. Only new messages can wait;
+// the other methods are useless when late.
+func enqueue(w http.ResponseWriter, r *http.Request, s *store.Store, log *slog.Logger, app, method string, body []byte, wake func()) {
+	idem := r.Header.Get("Idempotency-Key")
+	if method != "sendMessage" {
+		http.Error(w, "only sendMessage can be queued", http.StatusBadRequest)
+		return
+	}
+	if len(idem) > 200 {
+		http.Error(w, "Idempotency-Key is too long", http.StatusBadRequest)
+		return
+	}
+	id, err := s.Enqueue(r.Context(), app, method, idem, body)
+	if err != nil {
+		log.Error("enqueue", "app", app, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	wake()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(map[string]any{"ok": true, "queued": true, "id": id})
 }

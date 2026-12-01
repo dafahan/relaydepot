@@ -332,7 +332,7 @@ func TestAPI(t *testing.T) {
 		io.WriteString(w, `{"ok":false,"parameters":{"retry_after":3}}`)
 	}))
 	defer tgs.Close()
-	h := API(s, telegram.New(tgs.URL), quiet)
+	h := API(s, telegram.New(tgs.URL), quiet, func() {})
 	call := func(key, method, b string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/v1/telegram/"+method, strings.NewReader(b))
 		if key != "" {
@@ -395,5 +395,158 @@ func TestSecretsEncryptedAndKeyChecked(t *testing.T) {
 	dup := store.App{Name: "other", TargetURL: "http://x", BotID: 1, MaxAge: time.Hour}
 	if err := s.CreateApp(bg, dup, "k2"); !errors.Is(err, store.ErrExists) {
 		t.Fatalf("same bot registered twice: %v", err)
+	}
+}
+
+// --- outbox --------------------------------------------------------------------
+
+// tgServer answers each call with the next scripted status; after that, 200.
+func tgServer(t *testing.T, script ...int) (*telegram.Client, *atomic.Int32) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		i := int(n.Add(1)) - 1
+		if i < len(script) {
+			w.WriteHeader(script[i])
+			io.WriteString(w, `{"ok":false,"description":"scripted"}`)
+			return
+		}
+		io.WriteString(w, `{"ok":true,"result":{}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return telegram.New(srv.URL), &n
+}
+
+func startOutbox(t *testing.T, s *store.Store, tg *telegram.Client) (*Outbox, func()) {
+	o := NewOutbox(s, tg, quiet)
+	o.backoff = []time.Duration{10 * time.Millisecond}
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan struct{})
+	go func() { defer close(done); o.Run(ctx) }()
+	stop := func() { cancel(); <-done }
+	t.Cleanup(stop)
+	return o, stop
+}
+
+func queue(h http.Handler, key, path, idem string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "/v1/telegram/"+path, strings.NewReader(`{"chat_id":1,"text":"hi"}`))
+	r.Header.Set("Authorization", "Bearer "+key)
+	if idem != "" {
+		r.Header.Set("Idempotency-Key", idem)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func outCount(s *store.Store, status string) int {
+	l, _ := s.Messages(bg, "", status, 1000)
+	return len(l)
+}
+
+func TestOutboxRetriesTemporaryErrors(t *testing.T) {
+	s := newStore(t)
+	addApp(t, s, "a", "http://x", 1)
+	tg, n := tgServer(t, 502, 500, 429)
+	o, _ := startOutbox(t, s, tg)
+	if w := queue(API(s, tg, quiet, o.Wake), "key-a", "sendMessage?queue=1", ""); w.Code != 202 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	waitFor(t, "sent", func() bool { return outCount(s, store.Delivered) == 1 })
+	if n.Load() != 4 {
+		t.Fatalf("%d calls, want 4", n.Load())
+	}
+}
+
+func TestOutboxGivesUpOnPermanentErrorThenResend(t *testing.T) {
+	s := newStore(t)
+	addApp(t, s, "a", "http://x", 1)
+	tg, n := tgServer(t, 403)
+	o, _ := startOutbox(t, s, tg)
+	queue(API(s, tg, quiet, o.Wake), "key-a", "sendMessage?queue=1", "")
+	waitFor(t, "failed", func() bool { return outCount(s, store.Failed) == 1 })
+	if n.Load() != 1 {
+		t.Fatalf("%d calls, want 1", n.Load())
+	}
+	l, _ := s.Messages(bg, "", "", 1)
+	if err := s.Resend(bg, l[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	o.Wake()
+	waitFor(t, "resent", func() bool { return outCount(s, store.Delivered) == 1 })
+	if err := s.Resend(bg, l[0].ID); err == nil {
+		t.Fatal("a delivered message was queued again")
+	}
+}
+
+func TestOutboxIdempotencyPerApp(t *testing.T) {
+	s := newStore(t)
+	addApp(t, s, "a", "http://x", 1)
+	addApp(t, s, "b", "http://x", 2)
+	tg, n := tgServer(t)
+	o, _ := startOutbox(t, s, tg)
+	h := API(s, tg, quiet, o.Wake)
+	first := queue(h, "key-a", "sendMessage?queue=1", "k").Body.String()
+	if again := queue(h, "key-a", "sendMessage?queue=1", "k").Body.String(); again != first {
+		t.Fatalf("%s != %s", again, first)
+	}
+	queue(h, "key-b", "sendMessage?queue=1", "k") // another app may use the same key
+	queue(h, "key-a", "sendMessage?queue=1", "")  // no key: always a new message
+	queue(h, "key-a", "sendMessage?queue=1", "")
+	waitFor(t, "sent", func() bool { return outCount(s, store.Delivered) == 4 })
+	if n.Load() != 4 {
+		t.Fatalf("%d calls, want 4", n.Load())
+	}
+}
+
+func TestOutboxSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.db")
+	s1, err := store.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addApp(t, s1, "a", "http://x", 1)
+	down := telegram.New("http://127.0.0.1:1")
+	o, stop := startOutbox(t, s1, down)
+	h := API(s1, down, quiet, o.Wake)
+	for range 10 {
+		queue(h, "key-a", "sendMessage?queue=1", "")
+	}
+	waitFor(t, "an attempt", func() bool { l, _ := s1.Messages(bg, "", "", 10); return l[9].Attempts > 0 })
+	stop()
+	s1.Close()
+
+	s2 := open(t, path)
+	tg, n := tgServer(t)
+	startOutbox(t, s2, tg)
+	waitFor(t, "sent", func() bool { return outCount(s2, store.Delivered) == 10 })
+	if n.Load() != 10 {
+		t.Fatalf("%d calls, want 10", n.Load())
+	}
+	l, _ := s2.Messages(bg, "", "", 10)
+	for _, m := range l {
+		if strings.Contains(m.LastError, "TOKEN") {
+			t.Fatal("token stored in an error")
+		}
+	}
+}
+
+func TestOutboxRefusals(t *testing.T) {
+	s := newStore(t)
+	addApp(t, s, "a", "http://x", 1)
+	tg, n := tgServer(t)
+	h := API(s, tg, quiet, func() {})
+	for path, want := range map[string]int{
+		"answerCallbackQuery?queue=1": 400, "sendMessage?queue=yes": 400, "setWebhook?queue=1": 403,
+	} {
+		if got := queue(h, "key-a", path, "").Code; got != want {
+			t.Errorf("%s: %d, want %d", path, got, want)
+		}
+	}
+	if queue(h, "nope", "sendMessage?queue=1", "").Code != 401 ||
+		queue(h, "key-a", "sendMessage?queue=1", strings.Repeat("k", 201)).Code != 400 {
+		t.Error("bad key or long Idempotency-Key accepted")
+	}
+	if n.Load() != 0 || outCount(s, "") != 0 {
+		t.Error("a refused call was sent or stored")
 	}
 }

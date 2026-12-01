@@ -47,4 +47,22 @@ curl http://relaydepot.relaydepot.svc:8081/v1/telegram/sendMessage \
 Allowed methods: `sendMessage`, `answerCallbackQuery`, `editMessageText`,
 `editMessageReplyMarkup`, `deleteMessage`, `sendChatAction`.
 
-relaydepot does not retry outbound calls. On 429, wait for `retry_after`.
+Direct calls are not retried. On 429, wait for `retry_after`.
+
+### Queued messages
+Add `?queue=1` to `sendMessage` for notifications that must arrive but may be a little late.
+
+```bash
+curl "http://relaydepot.relaydepot.svc:8081/v1/telegram/sendMessage?queue=1" \
+  -H "Authorization: Bearer $RELAYDEPOT_API_KEY" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: report-2026-12-01' \
+  -d '{"chat_id": 123, "text": "Daily report"}'
+```
+
+- The answer is `202` with an `id` once the message is stored. Telegram's answer is not returned.
+- Network errors, 429 and 5xx are retried for up to 24 hours. Other 4xx answers fail at once.
+- With the same `Idempotency-Key`, your app can repeat the call without queueing it twice. Keys
+  are remembered for 14 days. Keep them under 200 characters.
+- If a connection breaks after Telegram accepted a message, the retry can send it twice.
+
+Use direct calls for replies to a button or command, and queued ones for notifications.

@@ -75,7 +75,7 @@ func Open(path string, key []byte) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + outSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -260,8 +260,12 @@ func (s *Store) Counts(ctx context.Context) (map[string]map[string]int, error) {
 
 // DueApps lists apps with an event due now.
 func (s *Store) DueApps(ctx context.Context, now time.Time) ([]string, error) {
+	return s.dueApps(ctx, "events", now)
+}
+
+func (s *Store) dueApps(ctx context.Context, table string, now time.Time) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT DISTINCT app FROM events WHERE status='pending' AND next_at<=?`, now.UnixMilli())
+		`SELECT DISTINCT app FROM `+table+` WHERE status='pending' AND next_at<=?`, now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -278,10 +282,14 @@ func (s *Store) DueApps(ctx context.Context, now time.Time) ([]string, error) {
 }
 
 // NextDue is the earliest retry after now; ok is false when nothing is scheduled.
-func (s *Store) NextDue(ctx context.Context, now time.Time) (t time.Time, ok bool, err error) {
+func (s *Store) NextDue(ctx context.Context, now time.Time) (time.Time, bool, error) {
+	return s.nextDue(ctx, "events", now)
+}
+
+func (s *Store) nextDue(ctx context.Context, table string, now time.Time) (t time.Time, ok bool, err error) {
 	var n sql.NullInt64
 	err = s.db.QueryRowContext(ctx,
-		`SELECT MIN(next_at) FROM events WHERE status='pending' AND next_at>?`, now.UnixMilli()).Scan(&n)
+		`SELECT MIN(next_at) FROM `+table+` WHERE status='pending' AND next_at>?`, now.UnixMilli()).Scan(&n)
 	return time.UnixMilli(n.Int64), n.Valid, err
 }
 
@@ -292,6 +300,10 @@ func (s *Store) DueEvent(ctx context.Context, app string, now time.Time) (Event,
 
 // Finish records one delivery result. A zero next means the event is done.
 func (s *Store) Finish(ctx context.Context, id, status string, attempted bool, code int, msg string, next time.Time) error {
+	return s.finish(ctx, "events", id, status, attempted, code, msg, next)
+}
+
+func (s *Store) finish(ctx context.Context, table, id, status string, attempted bool, code int, msg string, next time.Time) error {
 	inc, done := 0, time.Now().UnixMilli()
 	if attempted {
 		inc = 1
@@ -299,7 +311,7 @@ func (s *Store) Finish(ctx context.Context, id, status string, attempted bool, c
 	if status == Pending {
 		done = 0
 	}
-	return one(s.db.ExecContext(ctx, `UPDATE events SET status=?,attempts=attempts+?,last_status=?,
+	return one(s.db.ExecContext(ctx, `UPDATE `+table+` SET status=?,attempts=attempts+?,last_status=?,
 		last_error=?,done_at=?,next_at=CASE WHEN ?='pending' THEN ? ELSE next_at END WHERE id=?`,
 		status, inc, code, msg, done, status, next.UnixMilli(), id))
 }
@@ -311,11 +323,19 @@ func (s *Store) Replay(ctx context.Context, id string) error {
 		deadline=?+(SELECT max_age_ms FROM apps WHERE name=events.app) WHERE id=? AND status<>'pending'`, now, now, id))
 }
 
-// Prune removes finished events received before t.
+// Prune removes finished events and messages from before t.
 func (s *Store) Prune(ctx context.Context, t time.Time) (int64, error) {
-	r, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE status<>'pending' AND received_at<?`, t.UnixMilli())
-	if err != nil {
-		return 0, err
+	var total int64
+	for _, q := range []string{
+		`DELETE FROM events WHERE status<>'pending' AND received_at<?`,
+		`DELETE FROM outbox WHERE status<>'pending' AND created_at<?`,
+	} {
+		r, err := s.db.ExecContext(ctx, q, t.UnixMilli())
+		if err != nil {
+			return total, err
+		}
+		n, _ := r.RowsAffected()
+		total += n
 	}
-	return r.RowsAffected()
+	return total, nil
 }

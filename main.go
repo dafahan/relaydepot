@@ -43,6 +43,9 @@ relaydepot events [-app NAME] [-status pending|delivered|failed] [-n 20]
 relaydepot event ID                                show one event with its body
 relaydepot replay ID                               send a finished event again
 
+relaydepot outbox [-app NAME] [-status pending|delivered|failed] [-n 20]
+relaydepot resend ID                             send a failed message again
+
 Environment: RELAYDEPOT_KEY, RELAYDEPOT_DB, RELAYDEPOT_PUBLIC_URL,
              RELAYDEPOT_PUBLIC_ADDR (:8080), RELAYDEPOT_API_ADDR (:8081)
 `
@@ -114,6 +117,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return c.events(ctx, args[1:])
 	case "event":
 		return c.event(ctx, sub)
+	case "outbox":
+		return c.outbox(ctx, args[1:])
+	case "resend":
+		if err := s.Resend(ctx, sub); err != nil {
+			return fmt.Errorf("resend %q: %w (or not failed)", sub, err)
+		}
+		fmt.Fprintln(out, "queued")
+		return nil
 	case "replay":
 		if err := s.Replay(ctx, sub); err != nil {
 			return fmt.Errorf("replay %q: %w (or still pending)", sub, err)
@@ -132,13 +143,15 @@ func (c *cli) serve(ctx context.Context) error {
 	defer cancel()
 
 	d := gateway.NewDispatcher(c.s, log)
-	done := make(chan struct{})
-	go func() { defer close(done); d.Run(ctx) }()
+	o := gateway.NewOutbox(c.s, c.tg, log)
+	done := make(chan struct{}, 2)
+	go func() { d.Run(ctx); done <- struct{}{} }()
+	go func() { o.Run(ctx); done <- struct{}{} }()
 	go c.prune(ctx, log)
 
 	servers := []*http.Server{
 		newServer(env("RELAYDEPOT_PUBLIC_ADDR", ":8080"), gateway.Public(c.s, log, d.Wake)),
-		newServer(env("RELAYDEPOT_API_ADDR", ":8081"), gateway.API(c.s, c.tg, log)),
+		newServer(env("RELAYDEPOT_API_ADDR", ":8081"), gateway.API(c.s, c.tg, log, o.Wake)),
 	}
 	errc := make(chan error, len(servers))
 	for _, srv := range servers {
@@ -157,6 +170,7 @@ func (c *cli) serve(ctx context.Context) error {
 		srv.Shutdown(sctx)
 	}
 	cancel()
+	<-done
 	<-done
 	return err
 }
@@ -403,6 +417,25 @@ func (c *cli) events(ctx context.Context, args []string) error {
 	fmt.Fprintln(w, "RECEIVED\tID\tAPP\tSTATUS\tTRIES\tLAST ERROR")
 	for _, e := range list {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%q\n", e.ReceivedAt.Format(time.DateTime), e.ID, e.App, e.Status, e.Attempts, cut(e.LastError, 60))
+	}
+	return w.Flush()
+}
+
+func (c *cli) outbox(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("outbox", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	app, status, n := fs.String("app", "", ""), fs.String("status", "", ""), fs.Int("n", 20, "")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	list, err := c.s.Messages(ctx, *app, *status, *n)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(c.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "CREATED\tID\tAPP\tMETHOD\tSTATUS\tTRIES\tLAST ERROR")
+	for _, m := range list {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%q\n", m.CreatedAt.Format(time.DateTime), m.ID, m.App, m.Method, m.Status, m.Attempts, cut(m.LastError, 60))
 	}
 	return w.Flush()
 }

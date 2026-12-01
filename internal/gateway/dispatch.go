@@ -14,121 +14,37 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"relaydepot/internal/store"
 )
 
-// Backoff between attempts. The last value repeats until the event's deadline.
+// Backoff between attempts. The last value repeats until the deadline.
 var backoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second,
 	time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute}
 
-// idle is how often to look for events queued by another process (the replay command).
-const idle = 5 * time.Second
-
-// Dispatcher forwards events: one at a time per app, apps in parallel.
+// Dispatcher forwards inbound events to apps.
 type Dispatcher struct {
-	store   *store.Store
-	log     *slog.Logger
-	http    *http.Client
-	wake    chan struct{}
-	backoff []time.Duration
-
-	mu   sync.Mutex
-	busy map[string]bool
-	wg   sync.WaitGroup
+	*worker
+	http *http.Client
 }
 
 func NewDispatcher(s *store.Store, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{
-		store: s, log: log, wake: make(chan struct{}, 1), backoff: backoff, busy: map[string]bool{},
+	d := &Dispatcher{
 		http: &http.Client{
 			Timeout: 15 * time.Second,
 			// A redirect would carry a signed event to an address nobody configured.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
-}
-
-func (d *Dispatcher) Wake() {
-	select {
-	case d.wake <- struct{}{}:
-	default:
-	}
-}
-
-// Run blocks until ctx ends, then waits for deliveries in progress.
-func (d *Dispatcher) Run(ctx context.Context) {
-	defer d.wg.Wait()
-	for ctx.Err() == nil {
-		wait, err := d.dispatch(ctx)
-		if err != nil && ctx.Err() == nil {
-			d.log.Error("dispatch", "err", err)
-			wait = time.Second
+	d.worker = newWorker(s, log, s.DueApps, s.NextDue, func(ctx context.Context, app string) error {
+		e, err := s.DueEvent(ctx, app, time.Now())
+		if err != nil {
+			return err
 		}
-		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-		case <-d.wake:
-		case <-t.C:
-		}
-		t.Stop()
-	}
-}
-
-func (d *Dispatcher) dispatch(ctx context.Context) (time.Duration, error) {
-	now := time.Now()
-	apps, err := d.store.DueApps(ctx, now)
-	if err != nil {
-		return 0, err
-	}
-	for _, app := range apps {
-		d.mu.Lock()
-		if !d.busy[app] {
-			d.busy[app] = true
-			d.wg.Add(1)
-			go d.drain(ctx, app)
-		}
-		d.mu.Unlock()
-	}
-	next, ok, err := d.store.NextDue(ctx, now)
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		return idle, nil
-	}
-	return max(min(time.Until(next), idle), time.Millisecond), nil
-}
-
-func (d *Dispatcher) drain(ctx context.Context, app string) {
-	defer d.wg.Done()
-	defer func() {
-		d.mu.Lock()
-		delete(d.busy, app)
-		d.mu.Unlock()
-		d.Wake() // an event may have arrived after the last check
-	}()
-	for ctx.Err() == nil {
-		e, err := d.store.DueEvent(ctx, app, time.Now())
-		if errors.Is(err, store.ErrNotFound) {
-			return
-		}
-		if err == nil {
-			err = d.handle(ctx, e)
-		}
-		if errors.Is(err, store.ErrNotFound) {
-			continue // the app was deleted meanwhile
-		}
-		if err != nil && ctx.Err() == nil {
-			d.log.Error("deliver", "app", app, "err", err)
-			select { // do not spin on a database error
-			case <-ctx.Done():
-			case <-time.After(time.Second):
-			}
-		}
-	}
+		return d.handle(ctx, e)
+	})
+	return d
 }
 
 func (d *Dispatcher) handle(ctx context.Context, e store.Event) error {
@@ -137,6 +53,9 @@ func (d *Dispatcher) handle(ctx context.Context, e store.Event) error {
 			"kedaluwarsa sebelum sempat dikirim", time.Time{})
 	}
 	a, err := d.store.App(ctx, e.App)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // deleted meanwhile, its events are gone too
+	}
 	if err != nil {
 		return err
 	}
@@ -147,7 +66,7 @@ func (d *Dispatcher) handle(ctx context.Context, e store.Event) error {
 	if code >= 200 && code < 300 {
 		return d.store.Finish(ctx, e.ID, store.Delivered, true, code, "", time.Time{})
 	}
-	next := time.Now().Add(d.backoff[min(e.Attempts, len(d.backoff)-1)])
+	next := time.Now().Add(d.delay(e.Attempts))
 	status := store.Pending
 	if next.After(e.Deadline) {
 		status = store.Failed
