@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"hookdepot/internal/store"
-	"hookdepot/internal/telegram"
+	"relaydepot/internal/store"
+	"relaydepot/internal/telegram"
 )
 
 var (
@@ -127,8 +127,8 @@ func TestForwardBodyAndSignature(t *testing.T) {
 	var ok atomic.Bool
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		want := Sign("sign-a", r.Header.Get("X-Hookdepot-Id"), r.Header.Get("X-Hookdepot-Timestamp"), b)
-		ok.Store(string(b) == body && hmac.Equal([]byte(want), []byte(r.Header.Get("X-Hookdepot-Signature"))) &&
+		want := Sign("sign-a", r.Header.Get("X-Relaydepot-Id"), r.Header.Get("X-Relaydepot-Timestamp"), b)
+		ok.Store(string(b) == body && hmac.Equal([]byte(want), []byte(r.Header.Get("X-Relaydepot-Signature"))) &&
 			r.Header.Get("X-Telegram-Bot-Api-Secret-Token") == "")
 	}))
 	defer app.Close()
@@ -148,7 +148,7 @@ func TestRetrySameIDThenDelivered(t *testing.T) {
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		id := r.Header.Get("X-Hookdepot-Id")
+		id := r.Header.Get("X-Relaydepot-Id")
 		if ids[id]++; ids[id] < 3 {
 			w.WriteHeader(503)
 		}
@@ -178,7 +178,7 @@ func TestNothingLostAcrossRestart(t *testing.T) {
 			return
 		}
 		mu.Lock()
-		got[r.Header.Get("X-Hookdepot-Id")]++
+		got[r.Header.Get("X-Relaydepot-Id")]++
 		mu.Unlock()
 	}))
 	defer app.Close()

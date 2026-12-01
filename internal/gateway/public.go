@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"hookdepot/internal/store"
-	"hookdepot/internal/telegram"
+	"relaydepot/internal/store"
+	"relaydepot/internal/telegram"
 )
 
 const maxBody = 1 << 20

@@ -46,10 +46,10 @@ func setup(t *testing.T) (*fakeTelegram, func(in string, args ...string) (string
 	if err := run(context.Background(), []string{"genkey"}, nil, &key); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOOKDEPOT_KEY", strings.TrimSpace(key.String()))
-	t.Setenv("HOOKDEPOT_DB", filepath.Join(t.TempDir(), "p.db"))
-	t.Setenv("HOOKDEPOT_TELEGRAM_API", srv.URL)
-	t.Setenv("HOOKDEPOT_PUBLIC_URL", "https://hooks.example.com/")
+	t.Setenv("RELAYDEPOT_KEY", strings.TrimSpace(key.String()))
+	t.Setenv("RELAYDEPOT_DB", filepath.Join(t.TempDir(), "p.db"))
+	t.Setenv("RELAYDEPOT_TELEGRAM_API", srv.URL)
+	t.Setenv("RELAYDEPOT_PUBLIC_URL", "https://hooks.example.com/")
 	return f, func(in string, args ...string) (string, error) {
 		var out bytes.Buffer
 		err := run(context.Background(), args, strings.NewReader(in), &out)
@@ -75,7 +75,7 @@ func TestWebhookLifecycle(t *testing.T) {
 	}
 	const token = "42:ABC"
 	out := must(token+"\n", "app", "add", "demo", "-target", "http://demo:8080/hook")
-	if strings.Contains(out, token) || !regexp.MustCompile(`HOOKDEPOT_API_KEY=hd_\S{43}\n`).MatchString(out) {
+	if strings.Contains(out, token) || !regexp.MustCompile(`RELAYDEPOT_API_KEY=rd_\S{43}\n`).MatchString(out) {
 		t.Fatalf("output: %s", out)
 	}
 	if _, err := cmd(token, "app", "add", "again", "-target", "http://x"); err == nil {
@@ -115,7 +115,7 @@ func TestBadInput(t *testing.T) {
 			t.Errorf("%v accepted", args)
 		}
 	}
-	t.Setenv("HOOKDEPOT_KEY", "short")
+	t.Setenv("RELAYDEPOT_KEY", "short")
 	if _, err := cmd("", "app", "list"); err == nil {
 		t.Error("bad key accepted")
 	}

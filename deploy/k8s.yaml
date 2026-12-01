@@ -1,16 +1,16 @@
 # Example for k3s with Traefik and cert-manager. Replace the image tag and the host.
 # The secret is created separately:
-#   kubectl -n hookdepot create secret generic hookdepot --from-literal=HOOKDEPOT_KEY="$(hookdepot genkey)"
+#   kubectl -n relaydepot create secret generic relaydepot --from-literal=RELAYDEPOT_KEY="$(relaydepot genkey)"
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: hookdepot
+  name: relaydepot
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: hookdepot-data
-  namespace: hookdepot
+  name: relaydepot-data
+  namespace: relaydepot
 spec:
   accessModes: [ReadWriteOnce]
   resources:
@@ -20,17 +20,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: hookdepot
-  namespace: hookdepot
+  name: relaydepot
+  namespace: relaydepot
 spec:
   replicas: 1 # SQLite and the dispatcher support one instance only
   strategy:
     type: Recreate
   selector:
-    matchLabels: {app: hookdepot}
+    matchLabels: {app: relaydepot}
   template:
     metadata:
-      labels: {app: hookdepot}
+      labels: {app: relaydepot}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -39,14 +39,14 @@ spec:
         fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
       containers:
-        - name: hookdepot
-          image: ghcr.io/dafahan/hookdepot:sha-0000000
+        - name: relaydepot
+          image: ghcr.io/dafahan/relaydepot:sha-0000000
           env:
-            - name: HOOKDEPOT_PUBLIC_URL
+            - name: RELAYDEPOT_PUBLIC_URL
               value: https://hooks.example.com
-            - name: HOOKDEPOT_KEY
+            - name: RELAYDEPOT_KEY
               valueFrom:
-                secretKeyRef: {name: hookdepot, key: HOOKDEPOT_KEY}
+                secretKeyRef: {name: relaydepot, key: RELAYDEPOT_KEY}
           ports:
             - {name: public, containerPort: 8080}
             - {name: api, containerPort: 8081}
@@ -67,17 +67,17 @@ spec:
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: data
-          persistentVolumeClaim: {claimName: hookdepot-data}
+          persistentVolumeClaim: {claimName: relaydepot-data}
         - name: tmp
           emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: hookdepot
-  namespace: hookdepot
+  name: relaydepot
+  namespace: relaydepot
 spec:
-  selector: {app: hookdepot}
+  selector: {app: relaydepot}
   ports:
     - {name: public, port: 8080, targetPort: public}
     - {name: api, port: 8081, targetPort: api}
@@ -85,8 +85,8 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: hookdepot
-  namespace: hookdepot
+  name: relaydepot
+  namespace: relaydepot
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
@@ -101,25 +101,25 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: hookdepot
+                name: relaydepot
                 port: {name: public}
   tls:
     - hosts: [hooks.example.com]
-      secretName: hookdepot-tls
+      secretName: relaydepot-tls
 ---
-# Port 8081 only for namespaces labelled hookdepot-client=true.
+# Port 8081 only for namespaces labelled relaydepot-client=true.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: hookdepot
-  namespace: hookdepot
+  name: relaydepot
+  namespace: relaydepot
 spec:
   podSelector:
-    matchLabels: {app: hookdepot}
+    matchLabels: {app: relaydepot}
   policyTypes: [Ingress]
   ingress:
     - ports: [{port: 8080}]
     - ports: [{port: 8081}]
       from:
         - namespaceSelector:
-            matchLabels: {hookdepot-client: "true"}
+            matchLabels: {relaydepot-client: "true"}

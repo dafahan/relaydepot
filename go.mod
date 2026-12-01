@@ -1,4 +1,4 @@
-module hookdepot
+module relaydepot
 
 go 1.25.0
 

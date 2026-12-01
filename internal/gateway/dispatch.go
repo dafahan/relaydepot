@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"hookdepot/internal/store"
+	"relaydepot/internal/store"
 )
 
 // Backoff between attempts. The last value repeats until the event's deadline.
@@ -156,7 +156,7 @@ func (d *Dispatcher) handle(ctx context.Context, e store.Event) error {
 	return d.store.Finish(ctx, e.ID, status, true, code, msg, next)
 }
 
-// Sign returns the X-Hookdepot-Signature value. Apps compute the same over the raw body.
+// Sign returns the X-Relaydepot-Signature value. Apps compute the same over the raw body.
 func Sign(key, id, ts string, body []byte) string {
 	m := hmac.New(sha256.New, []byte(key))
 	io.WriteString(m, id+"."+ts+".")
@@ -171,12 +171,12 @@ func (d *Dispatcher) post(ctx context.Context, a store.App, e store.Event) (int,
 	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set("Content-Type", e.ContentType)
-	req.Header.Set("User-Agent", "hookdepot")
-	req.Header.Set("X-Hookdepot-Id", e.ID)
-	req.Header.Set("X-Hookdepot-App", a.Name)
-	req.Header.Set("X-Hookdepot-Received", strconv.FormatInt(e.ReceivedAt.Unix(), 10))
-	req.Header.Set("X-Hookdepot-Timestamp", ts)
-	req.Header.Set("X-Hookdepot-Signature", Sign(a.SigningKey, e.ID, ts, e.Body))
+	req.Header.Set("User-Agent", "relaydepot")
+	req.Header.Set("X-Relaydepot-Id", e.ID)
+	req.Header.Set("X-Relaydepot-App", a.Name)
+	req.Header.Set("X-Relaydepot-Received", strconv.FormatInt(e.ReceivedAt.Unix(), 10))
+	req.Header.Set("X-Relaydepot-Timestamp", ts)
+	req.Header.Set("X-Relaydepot-Signature", Sign(a.SigningKey, e.ID, ts, e.Body))
 	resp, err := d.http.Do(req)
 	if err != nil {
 		var ue *url.Error

@@ -1,4 +1,4 @@
-// hookdepot receives webhooks on one public URL and forwards them to the right app.
+// relaydepot receives webhooks on one public URL and forwards them to the right app.
 package main
 
 import (
@@ -21,37 +21,37 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"hookdepot/internal/gateway"
-	"hookdepot/internal/store"
-	"hookdepot/internal/telegram"
+	"relaydepot/internal/gateway"
+	"relaydepot/internal/store"
+	"relaydepot/internal/telegram"
 )
 
-const usage = `hookdepot serve                                   run the gateway
-hookdepot genkey                                  print a new HOOKDEPOT_KEY
+const usage = `relaydepot serve                                   run the gateway
+relaydepot genkey                                  print a new RELAYDEPOT_KEY
 
-hookdepot app add NAME -target URL [-max-age 1h]  register a bot; token is read from stdin
-hookdepot app list
-hookdepot app set NAME [-target URL] [-max-age D]
-hookdepot app rotate-key NAME                     replace the API key
-hookdepot app delete NAME -yes                    delete the app and its events
+relaydepot app add NAME -target URL [-max-age 1h]  register a bot; token is read from stdin
+relaydepot app list
+relaydepot app set NAME [-target URL] [-max-age D]
+relaydepot app rotate-key NAME                     replace the API key
+relaydepot app delete NAME -yes                    delete the app and its events
 
-hookdepot webhook info NAME
-hookdepot webhook set NAME [-force] [-pending drop|keep]
-hookdepot webhook delete NAME
+relaydepot webhook info NAME
+relaydepot webhook set NAME [-force] [-pending drop|keep]
+relaydepot webhook delete NAME
 
-hookdepot events [-app NAME] [-status pending|delivered|failed] [-n 20]
-hookdepot event ID                                show one event with its body
-hookdepot replay ID                               send a finished event again
+relaydepot events [-app NAME] [-status pending|delivered|failed] [-n 20]
+relaydepot event ID                                show one event with its body
+relaydepot replay ID                               send a finished event again
 
-Environment: HOOKDEPOT_KEY, HOOKDEPOT_DB, HOOKDEPOT_PUBLIC_URL,
-             HOOKDEPOT_PUBLIC_ADDR (:8080), HOOKDEPOT_API_ADDR (:8081)
+Environment: RELAYDEPOT_KEY, RELAYDEPOT_DB, RELAYDEPOT_PUBLIC_URL,
+             RELAYDEPOT_PUBLIC_ADDR (:8080), RELAYDEPOT_API_ADDR (:8081)
 `
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "hookdepot:", err)
+		fmt.Fprintln(os.Stderr, "relaydepot:", err)
 		os.Exit(1)
 	}
 }
@@ -80,16 +80,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		fmt.Fprintln(out, base64.StdEncoding.EncodeToString(raw))
 		return nil
 	}
-	key, err := store.ParseKey(os.Getenv("HOOKDEPOT_KEY"))
+	key, err := store.ParseKey(os.Getenv("RELAYDEPOT_KEY"))
 	if err != nil {
 		return err
 	}
-	s, err := store.Open(env("HOOKDEPOT_DB", "hookdepot.db"), key)
+	s, err := store.Open(env("RELAYDEPOT_DB", "relaydepot.db"), key)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	c := &cli{s: s, tg: telegram.New(os.Getenv("HOOKDEPOT_TELEGRAM_API")), in: in, out: out}
+	c := &cli{s: s, tg: telegram.New(os.Getenv("RELAYDEPOT_TELEGRAM_API")), in: in, out: out}
 
 	sub := ""
 	if len(args) > 1 {
@@ -121,7 +121,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		fmt.Fprintln(out, "queued")
 		return nil
 	}
-	return errors.New("unknown command; run `hookdepot help`")
+	return errors.New("unknown command; run `relaydepot help`")
 }
 
 // --- serve ---------------------------------------------------------------------
@@ -137,14 +137,14 @@ func (c *cli) serve(ctx context.Context) error {
 	go c.prune(ctx, log)
 
 	servers := []*http.Server{
-		newServer(env("HOOKDEPOT_PUBLIC_ADDR", ":8080"), gateway.Public(c.s, log, d.Wake)),
-		newServer(env("HOOKDEPOT_API_ADDR", ":8081"), gateway.API(c.s, c.tg, log)),
+		newServer(env("RELAYDEPOT_PUBLIC_ADDR", ":8080"), gateway.Public(c.s, log, d.Wake)),
+		newServer(env("RELAYDEPOT_API_ADDR", ":8081"), gateway.API(c.s, c.tg, log)),
 	}
 	errc := make(chan error, len(servers))
 	for _, srv := range servers {
 		go func() { errc <- srv.ListenAndServe() }()
 	}
-	log.Info("hookdepot running", "public", servers[0].Addr, "api", servers[1].Addr)
+	log.Info("relaydepot running", "public", servers[0].Addr, "api", servers[1].Addr)
 
 	var err error
 	select {
@@ -212,7 +212,7 @@ func parse(fs *flag.FlagSet, args []string) (string, error) {
 	return args[0], nil
 }
 
-func newAPIKey() string { return "hd_" + store.RandomToken() }
+func newAPIKey() string { return "rd_" + store.RandomToken() }
 
 func (c *cli) app(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("app "+sub, flag.ContinueOnError)
@@ -249,7 +249,7 @@ func (c *cli) app(ctx context.Context, sub string, args []string) error {
 		if err := c.s.CreateApp(ctx, a, key); err != nil {
 			return err
 		}
-		fmt.Fprintf(c.out, "app %s uses @%s\n\nShown once, put these in the app's secrets:\nHOOKDEPOT_API_KEY=%s\nHOOKDEPOT_SIGNING_KEY=%s\n\nNext: hookdepot webhook set %s\n",
+		fmt.Fprintf(c.out, "app %s uses @%s\n\nShown once, put these in the app's secrets:\nRELAYDEPOT_API_KEY=%s\nRELAYDEPOT_SIGNING_KEY=%s\n\nNext: relaydepot webhook set %s\n",
 			name, u.Username, key, a.SigningKey, name)
 		return nil
 	}
@@ -280,7 +280,7 @@ func (c *cli) app(ctx context.Context, sub string, args []string) error {
 		if err := c.s.SetAPIKey(ctx, name, key); err != nil {
 			return err
 		}
-		fmt.Fprintf(c.out, "Shown once; the old key no longer works:\nHOOKDEPOT_API_KEY=%s\n", key)
+		fmt.Fprintf(c.out, "Shown once; the old key no longer works:\nRELAYDEPOT_API_KEY=%s\n", key)
 		return nil
 	case "delete":
 		if !*yes {
@@ -291,7 +291,7 @@ func (c *cli) app(ctx context.Context, sub string, args []string) error {
 			return fmt.Errorf("cannot check the webhook, nothing deleted: %w", err)
 		}
 		if hook, err := hookURL(name); err == nil && info.URL == hook {
-			return fmt.Errorf("the webhook is still active; run `hookdepot webhook delete %s` first", name)
+			return fmt.Errorf("the webhook is still active; run `relaydepot webhook delete %s` first", name)
 		}
 		if err := c.s.DeleteApp(ctx, name); err != nil {
 			return err
@@ -323,10 +323,10 @@ func (c *cli) appList(ctx context.Context) error {
 // --- webhook -------------------------------------------------------------------
 
 func hookURL(name string) (string, error) {
-	base := os.Getenv("HOOKDEPOT_PUBLIC_URL")
+	base := os.Getenv("RELAYDEPOT_PUBLIC_URL")
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return "", errors.New("HOOKDEPOT_PUBLIC_URL must be an https URL")
+		return "", errors.New("RELAYDEPOT_PUBLIC_URL must be an https URL")
 	}
 	return strings.TrimRight(base, "/") + "/in/" + name, nil
 }

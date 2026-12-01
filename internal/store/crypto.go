@@ -14,7 +14,7 @@ import (
 func ParseKey(s string) ([]byte, error) {
 	k, err := base64.StdEncoding.DecodeString(s)
 	if err != nil || len(k) != 32 {
-		return nil, errors.New("HOOKDEPOT_KEY must be 32 bytes in base64; create one with `hookdepot genkey`")
+		return nil, errors.New("RELAYDEPOT_KEY must be 32 bytes in base64; create one with `relaydepot genkey`")
 	}
 	return k, nil
 }
@@ -53,7 +53,7 @@ func (s *Store) open(app, field string, b []byte) (string, error) {
 	}
 	p, err := s.aead.Open(nil, b[:n], b[n:], []byte(app+"/"+field))
 	if err != nil {
-		return "", fmt.Errorf("decrypt %s/%s: wrong HOOKDEPOT_KEY or damaged data", app, field)
+		return "", fmt.Errorf("decrypt %s/%s: wrong RELAYDEPOT_KEY or damaged data", app, field)
 	}
 	return string(p), nil
 }

@@ -2,7 +2,7 @@
 *.db
 *.db-wal
 *.db-shm
-/hookdepot
+/relaydepot
 
 # Private working notes: they name other projects and infrastructure.
 /CLAUDE.md
