@@ -38,3 +38,7 @@ export HOOKDEPOT_KEY="$(./hookdepot genkey)"   # keep it: the data cannot be rea
 ```
 
 Run `./hookdepot help` for all commands.
+
+## License
+
+[MIT](LICENSE)
